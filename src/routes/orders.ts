@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { orders, products } from '../models/store';
+import { Order, Product } from '../models/store';
 import { protect, authorize } from '../middleware/auth';
 
 const router = Router();
@@ -10,42 +10,46 @@ productId: z.string(),
 quantity: z.number().positive(),
 });
 
-// GET MY ORDERS, must login
-// Admin sees all, buyer sees only his own
-router.get('/', protect, (req, res) => {
+// GET MY ORDERS - now from MongoDB
+router.get('/', protect, async (req, res) => {
+try {
 const user = (req as any).user;
 
+let orders;
 if (user.role === 'admin') {
-return res.json(orders);
+// Admin sees all orders with buyer and product details
+orders = await Order.find().populate('buyerId', 'name email').populate('productId', 'name price');
+} else {
+// Buyer sees only his own orders
+orders = await Order.find({ buyerId: user.id }).populate('productId', 'name price');
 }
 
-const myOrders = orders.filter((o) => o.buyerId === user.id);
-res.json(myOrders);
+res.json(orders);
+} catch (err) {
+res.status(500).json({ message: 'Error fetching orders', error: err });
+}
 });
 
-// CREATE ORDER - only logged in buyer (or admin)
-router.post('/', protect, authorize('buyer', 'admin'), (req, res) => {
-const check = orderSchema.safeParse(req.body);
-if (!check.success) {
-return res.status(400).json({ error: check.error.issues });
+// CREATE ORDER - now saves to MongoDB forever
+router.post('/', protect, async (req, res) => {
+try {
+const user = (req as any).user;
+const { productId, quantity } = orderSchema.parse(req.body);
+
+const product = await Product.findById(productId);
+if (!product) return res.status(404).json({ message: 'Product not found' });
+
+const newOrder = await Order.create({
+buyerId: user.id,
+productId,
+quantity,
+status: 'pending'
+});
+
+res.status(201).json({ message: 'Order saved to MongoDB!', order: newOrder });
+} catch (err) {
+res.status(500).json({ message: 'Error creating order', error: err });
 }
-
-const { productId, quantity } = check.data;
-
-const product = products.find((p) => p.id === productId);
-if (!product) {
-return res.status(404).json({ error: 'Product not found' });
-}
-
-const newOrder = {
-id: Date.now().toString(),
-buyerId: (req as any).user.id,
-productId: productId,
-Quantity: quantity,
-};
-
-orders.push(newOrder);
-res.status(201).json({ message: 'Order created', order: newOrder });
 });
 
 export default router;

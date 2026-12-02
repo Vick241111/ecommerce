@@ -2,10 +2,11 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { users } from '../models/store';
+import { User } from '../models/store';
+import { validate, loginSchema } from '../middleware/validate';
 
 const router = Router();
-const SECRET = 'my-secret-key-123';
+const SECRET = process.env.JWT_SECRET || 'my-secret-key-123';
 
 // Validation
 const registerSchema = z.object({
@@ -15,62 +16,58 @@ password: z.string().min(6),
 role: z.enum(['admin', 'seller', 'buyer']).optional(),
 });
 
-// REGISTER
-router.post('/register', async (req, res) => {
-const check = registerSchema.safeParse(req.body);
-if (!check.success) {
-return res.status(400).json({ error: check.error.issues });
+// REGISTER - Now saves to MongoDB forever
+router.post('/register', validate(registerSchema), async (req, res) => {
+try {
+const { name, email, password, role } = req.body;
+
+const existingUser = await User.findOne({ email });
+if (existingUser) {
+return res.status(400).json({ message: 'User already exists' });
 }
 
-const { name, email, password, role } = check.data;
+const hashedPassword = await bcrypt.hash(password, 10);
 
-const exists = users.find((u) => u.email === email);
-if (exists) {
-return res.status(400).json({ error: 'Email already used' });
-}
-
-const hashed = await bcrypt.hash(password, 10);
-
-const newUser = {
-id: Date.now().toString(),
+const newUser = await User.create({
 name,
 email,
-password: hashed,
-role: role || 'buyer',
-};
+password: hashedPassword,
+role: role || 'buyer'
+});
 
-users.push(newUser);
-
-const token = jwt.sign({ id: newUser.id, role: newUser.role }, SECRET);
+const token = jwt.sign({ id: newUser._id, role: newUser.role }, SECRET, { expiresIn: '7d' });
 
 res.status(201).json({
-message: 'User created',
+message: 'User registered and saved to MongoDB!',
 token,
-user: { id: newUser.id, name, email, role: newUser.role },
+user: { id: newUser._id, name: newUser.name, email: newUser.email, role: newUser.role }
 });
+} catch (err) {
+console.error(err);
+res.status(500).json({ message: 'Server error', error: err });
+}
 });
 
-// LOGIN
-router.post('/login', async (req, res) => {
+// LOGIN - Now checks MongoDB
+router.post('/login', validate(loginSchema), async (req, res) => {
+try {
 const { email, password } = req.body;
 
-const user = users.find((u) => u.email === email);
-if (!user) {
-return res.status(400).json({ error: 'Invalid email or password' });
-}
+const user = await User.findOne({ email });
+if (!user) return res.status(400).json({ message: 'Invalid credentials' });
 
-const match = await bcrypt.compare(password, user.password);
-if (!match) {
-return res.status(400).json({ error: 'Invalid email or password' });
-}
+const isMatch = await bcrypt.compare(password, user.password);
+if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
 
-const token = jwt.sign({ id: user.id, role: user.role }, SECRET);
+const token = jwt.sign({ id: user._id, role: user.role }, SECRET, { expiresIn: '7d' });
 
 res.json({
-message: 'Login successful',
 token,
-user: { id: user.id, name: user.name, email: user.email, role: user.role },
+user: { id: user._id, name: user.name, email: user.email, role: user.role }
 });
+} catch (err) {
+res.status(500).json({ message: 'Server error' });
+}
 });
 
 export default router;
